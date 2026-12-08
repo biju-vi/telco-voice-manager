@@ -864,6 +864,70 @@ uint32_t deleteObject(char *fullName)
     cJSON_Delete(config);
     return (-1);
 }
+
+/* Walks a full parameter name down a parsed config; returns NULL if any level is missing */
+static const cJSON *jsonSaveFindLeaf(const char *fullName, const cJSON *config)
+{
+    char str[JSON_MAX_STR_ARR_SIZE] = {0};
+    char *rest = NULL;
+    char *tok;
+    const cJSON *cur = config;
+
+    strncpy(str, fullName, sizeof(str) - 1);
+    tok = strtok_r(str, ".", &rest); /* first token is "Device", the config root */
+    while (cur != NULL && (tok = strtok_r(NULL, ".", &rest)) != NULL)
+    {
+        cur = cJSON_IsArray(cur) ? get_array_item_by_uid(cur, (uint32_t)atoi(tok))
+                                 : cJSON_GetObjectItemCaseSensitive(cur, tok);
+    }
+    return cur;
+}
+
+/* Re-reads the file just written and compares the leaf with the in-memory config it was saved from */
+static void jsonSaveVerifyLeaf(const char *fullName, const cJSON *memConfig)
+{
+    FILE *fp = fopen(VOICE_CONFIG_CURRENT_PATH VOICE_CONFIG_CURRENT_NAME, "r");
+    char *buf = NULL;
+    long size;
+    cJSON *diskConfig = NULL;
+    char memVal[JSON_LOG_VALUE_SIZE], diskVal[JSON_LOG_VALUE_SIZE];
+    const char *leafName = strrchr(fullName, '.');
+
+    leafName = leafName ? leafName + 1 : fullName;
+    if (NULL == fp)
+    {
+        JSON_SAVE_LOG("ERROR: verify '%s': cannot reopen file, errno=%d\n", fullName, errno);
+        return;
+    }
+    fseek(fp, 0, SEEK_END);
+    size = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    if (size > 0 && NULL != (buf = calloc(1, (size_t)size + 1)))
+    {
+        if ((long)fread(buf, 1, (size_t)size, fp) == size)
+        {
+            diskConfig = cJSON_Parse(buf);
+        }
+        free(buf);
+    }
+    fclose(fp);
+    if (NULL == diskConfig)
+    {
+        JSON_SAVE_LOG("ERROR: verify '%s': file on disk (size %ld) cannot be read back or parsed\n", fullName, size);
+        return;
+    }
+    jsonSaveFormatItem(leafName, jsonSaveFindLeaf(fullName, memConfig), memVal, sizeof(memVal));
+    jsonSaveFormatItem(leafName, jsonSaveFindLeaf(fullName, diskConfig), diskVal, sizeof(diskVal));
+    if (0 == strcmp(memVal, diskVal))
+    {
+        JSON_SAVE_LOG("verify '%s': memory and file match, value='%s'\n", fullName, diskVal);
+    }
+    else
+    {
+        JSON_SAVE_LOG("ERROR: verify '%s': MISMATCH memory='%s' file='%s'\n", fullName, memVal, diskVal);
+    }
+    cJSON_Delete(diskConfig);
+}
 #endif //FEATURE_RDKB_VOICE_DM_TR104_V2
 
 #ifdef FEATURE_RDKB_VOICE_DM_TR104_V2
@@ -977,6 +1041,14 @@ uint32_t storeObject(char *nName, uint32_t vs,  uint32_t vp, uint32_t li,  uint3
     {
         int saveRet = saveCurrentFile(config);
         JSON_SAVE_LOG("storeObject: end '%s' saveCurrentFile=%d\n", fullName ? fullName : "(null)", saveRet);
+        if (0 == saveRet)
+        {
+            jsonSaveVerifyLeaf(fullName, config);
+        }
+        else
+        {
+            JSON_SAVE_LOG("ERROR: '%s' saveCurrentFile failed, file on disk not updated\n", fullName ? fullName : "(null)");
+        }
         cJSON_Delete(config);
         return 0;
     }
