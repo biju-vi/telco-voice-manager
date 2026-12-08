@@ -1530,6 +1530,16 @@ void jsonSaveSnapshotRemove(void)
     pthread_mutex_unlock(&snapshotMutex);
 }
 
+/* Generation to capture before a save begins and pass to jsonSaveSnapshot() */
+unsigned int jsonSaveSnapshotGeneration(void)
+{
+    unsigned int gen;
+    pthread_mutex_lock(&snapshotMutex);
+    gen = snapshotGeneration;
+    pthread_mutex_unlock(&snapshotMutex);
+    return gen;
+}
+
 /* jsonSaveSnapshot: */
 /**
  * @description Debug aid. Keeps a copy of the last successfully saved voice config in /opt/secure
@@ -1537,7 +1547,7 @@ void jsonSaveSnapshotRemove(void)
  *              current file after a reboot. Overwritten in place; failures are logged and
  *              never affect the caller.
  */
-void jsonSaveSnapshot(const cJSON *config)
+void jsonSaveSnapshot(const cJSON *config, unsigned int startGen)
 {
     const char *path = VOICE_SNAPSHOT_PATH;
     const char *tmpPath = VOICE_SNAPSHOT_TMP_PATH;
@@ -1546,11 +1556,6 @@ void jsonSaveSnapshot(const cJSON *config)
     char ts[40] = {0};
     int fd = -1;
     size_t len;
-    unsigned int startGen;
-
-    pthread_mutex_lock(&snapshotMutex);
-    startGen = snapshotGeneration;
-    pthread_mutex_unlock(&snapshotMutex);
 
     if (NULL == config || NULL == (copy = cJSON_Duplicate(config, 1)))
     {
@@ -1637,6 +1642,9 @@ int saveCurrentFile(cJSON *obj)
 #ifdef VOICE_HAL_SLOW_FLASH
     int fdNew;
     struct timespec tStart;
+#ifdef VOICE_HAL_JSON_DEBUG
+    unsigned int snapGen = jsonSaveSnapshotGeneration();
+#endif
 #else
     FILE *fpNew;
 #endif
@@ -1695,7 +1703,7 @@ int saveCurrentFile(cJSON *obj)
         sync();
         JSON_SAVE_LOG("saveCurrentFile: done, file synced (+%ld ms)\n", jsonSaveElapsedMs(&tStart));
 #ifdef VOICE_HAL_JSON_DEBUG
-        jsonSaveSnapshot(obj);
+        jsonSaveSnapshot(obj, snapGen);
 #endif
         return 0;
         
