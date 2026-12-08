@@ -1513,8 +1513,9 @@ int storeOneLine(char *pParse, char *pNickName, int entry, cJSON *jsonObj, PVOIC
     CcspTraceInfo(("Unreachable code reached !!\n"));
     return (-1);
 }
-#define VOICE_SNAPSHOT_PATH     VOICE_CONFIG_CURRENT_PATH "telcovoice_config_snapshot_save.json"
-#define VOICE_SNAPSHOT_TMP_PATH VOICE_CONFIG_CURRENT_PATH "telcovoice_config_snapshot_save.tmp"
+#define VOICE_SNAPSHOT_DIR      "/data/"
+#define VOICE_SNAPSHOT_PATH     VOICE_SNAPSHOT_DIR "telcovoice_config_snapshot_save.json"
+#define VOICE_SNAPSHOT_TMP_PATH VOICE_SNAPSHOT_DIR "telcovoice_config_snapshot_save.tmp"
 
 static pthread_mutex_t snapshotMutex = PTHREAD_MUTEX_INITIALIZER;
 /* Bumped on every removal so saves started before a factory reset cannot republish afterwards */
@@ -1542,7 +1543,7 @@ unsigned int jsonSaveSnapshotGeneration(void)
 
 /* jsonSaveSnapshot: */
 /**
- * @description Debug aid. Keeps a copy of the last successfully saved voice config in /opt/secure
+ * @description Debug aid. Keeps a copy of the last successfully saved voice config in /data
  *              (passwords stay encoded, as in the real file), so it can be compared with the
  *              current file after a reboot. Overwritten in place; failures are logged and
  *              never affect the caller.
@@ -1556,6 +1557,8 @@ void jsonSaveSnapshot(const cJSON *config, unsigned int startGen)
     char ts[40] = {0};
     int fd = -1;
     size_t len;
+    int stepErr = 0;
+    const char *failStep = "";
 
     if (NULL == config || NULL == (copy = cJSON_Duplicate(config, 1)))
     {
@@ -1581,11 +1584,21 @@ void jsonSaveSnapshot(const cJSON *config, unsigned int startGen)
     if (-1 != (fd = open(tmpPath, O_WRONLY | O_CREAT | O_TRUNC, 0600)))
     {
         int ok = ((ssize_t)len == write(fd, text, len)) && (0 == fsync(fd));
+        stepErr = ok ? 0 : errno;
         close(fd);
-        if (ok && (0 == rename(tmpPath, path)))
+        if (!ok)
+        {
+            failStep = "write/fsync";
+        }
+        else if (0 != rename(tmpPath, path))
+        {
+            stepErr = errno;
+            failStep = "rename";
+        }
+        else
         {
             /* fsync of the file does not make the rename durable; sync the directory too */
-            int dirFd = open(VOICE_CONFIG_CURRENT_PATH, O_RDONLY | O_DIRECTORY);
+            int dirFd = open(VOICE_SNAPSHOT_DIR, O_RDONLY | O_DIRECTORY);
             int syncRet = (dirFd < 0) ? -1 : fsync(dirFd);
             int syncErr = errno;
             if (dirFd >= 0)
@@ -1606,9 +1619,14 @@ void jsonSaveSnapshot(const cJSON *config, unsigned int startGen)
             return;
         }
         unlink(tmpPath);
+        pthread_mutex_unlock(&snapshotMutex);
+        JSON_SAVE_LOG("snapshot FAILED at %s, errno=%d\n", failStep, stepErr);
+        free(text);
+        return;
     }
+    stepErr = errno;
     pthread_mutex_unlock(&snapshotMutex);
-    JSON_SAVE_LOG("snapshot FAILED, errno=%d\n", errno);
+    JSON_SAVE_LOG("snapshot FAILED at open(%s), errno=%d\n", tmpPath, stepErr);
     free(text);
 }
 
