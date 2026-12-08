@@ -293,6 +293,7 @@ int saveCurrentFile(cJSON *obj);
 void jsonSaveTimestamp(char *buf, size_t len);
 /* Formats a parameter value for logging. Values of password/secret parameters are masked (length + CRC32 of the encoded form only) */
 void jsonSaveFormatValue(const char *name, const char *value, char *out, size_t outLen);
+bool jsonSaveIsReplaying(void);
 int jsonPwdDecode(const char *pInBuf, uint32_t inLen, char *pOutBuf, uint32_t outLen);
 int jsonPwdEncode(const char *pInBuf, uint32_t inLen, char *pOutBuf, uint32_t outLen);
 

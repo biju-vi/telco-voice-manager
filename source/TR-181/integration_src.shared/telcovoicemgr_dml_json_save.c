@@ -428,6 +428,11 @@ void stopJsonRead(void)
 {
     inInitFunc = false;
 }
+/* True while the JSON file is being replayed at boot, so logs can be told apart from provisioning */
+bool jsonSaveIsReplaying(void)
+{
+    return inInitFunc;
+}
 
 /*******      DEBUG  ONLY    ******/
 #ifdef VOICE_HAL_JSON_DEBUG

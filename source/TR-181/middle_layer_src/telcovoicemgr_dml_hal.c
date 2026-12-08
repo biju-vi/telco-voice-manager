@@ -1000,12 +1000,13 @@ ANSC_STATUS TelcoVoiceMgrHal_GetPhyInterface(DML_PHYINTERFACE_LIST_T* pPhyInterf
 }
 #endif
 
-/* Timestamped trace of every set/delete sent to the vendor HAL. Password/secret values are masked. */
+/* Timestamped trace of every set/delete sent to the vendor HAL. Password/secret values are masked.
+ * Lines are tagged [CFG-BOOT] while the JSON file is replayed at boot, [CFG-SET] otherwise (provisioning, DML). */
 #define CFG_SET_LOG(fmt, ...) \
     do { \
         char _cfTs[40] = {0}; \
         jsonSaveTimestamp(_cfTs, sizeof(_cfTs)); \
-        CcspTraceInfo(("[CFG-SET] %s " fmt, _cfTs, ##__VA_ARGS__)); \
+        CcspTraceInfo(("%s %s " fmt, jsonSaveIsReplaying() ? "[CFG-BOOT]" : "[CFG-SET]", _cfTs, ##__VA_ARGS__)); \
     } while (0)
 
 ANSC_STATUS TelcoVoiceMgrHal_SetParam(char *pName, eParamType pType, char *pValue)
