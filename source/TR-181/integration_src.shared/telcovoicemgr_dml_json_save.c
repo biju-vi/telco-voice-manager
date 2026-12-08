@@ -79,6 +79,20 @@ static long jsonSaveElapsedMs(const struct timespec *start)
                        (unsigned long)pthread_self(), ##__VA_ARGS__)); \
     } while (0)
 
+static int jsonSaveIsSecret(const char *name)
+{
+    return name != NULL && (strstr(name, "Password") || strstr(name, "Secret"));
+}
+
+/* Passwords are never logged: only the length and CRC32 of the encoded form (as stored in the JSON file) */
+static void jsonSaveMaskEncoded(const char *encoded, char *out, size_t outLen)
+{
+    snprintf(out, outLen, "<masked len=%zu crc=0x%08x>", strlen(encoded),
+             checksum((const uint8_t *)encoded, (uint32_t)strlen(encoded)));
+}
+
+/* Formats a plain-text value for logging. Password/secret values are masked by their encoded form, so
+ * the result is comparable with the masked value of the same password read from the JSON file */
 void jsonSaveFormatValue(const char *name, const char *value, char *out, size_t outLen)
 {
     if (out == NULL || outLen == 0)
@@ -89,10 +103,19 @@ void jsonSaveFormatValue(const char *name, const char *value, char *out, size_t 
     {
         snprintf(out, outLen, "(null)");
     }
-    else if (name != NULL && (strstr(name, "Password") || strstr(name, "Secret")))
+    else if (jsonSaveIsSecret(name))
     {
-        snprintf(out, outLen, "<masked len=%zu crc=0x%08x>", strlen(value),
-                 checksum((const uint8_t *)value, (uint32_t)strlen(value)));
+        char encoded[256] = {0};
+        size_t len = strlen(value);
+        /* the XOR key used by jsonPwdEncode is about 110 characters long */
+        if (len > 100 || 0 != jsonPwdEncode(value, (uint32_t)len, encoded, sizeof(encoded)))
+        {
+            snprintf(out, outLen, "<masked, not encodable len=%zu>", len);
+        }
+        else
+        {
+            jsonSaveMaskEncoded(encoded, out, outLen);
+        }
     }
     else
     {
@@ -101,7 +124,8 @@ void jsonSaveFormatValue(const char *name, const char *value, char *out, size_t 
 }
 
 #ifdef FEATURE_RDKB_VOICE_DM_TR104_V2
-/* Formats the current value of a JSON leaf for logging; "(absent)" if the leaf does not exist */
+/* Formats the current value of a JSON leaf for logging; "(absent)" if the leaf does not exist.
+ * Password strings in the JSON are already encoded; they are masked as stored. */
 static void jsonSaveFormatItem(const char *name, const cJSON *item, char *out, size_t outLen)
 {
     if (item == NULL)
@@ -110,7 +134,14 @@ static void jsonSaveFormatItem(const char *name, const cJSON *item, char *out, s
     }
     else if (cJSON_IsString(item))
     {
-        jsonSaveFormatValue(name, item->valuestring, out, outLen);
+        if (jsonSaveIsSecret(name))
+        {
+            jsonSaveMaskEncoded(item->valuestring ? item->valuestring : "", out, outLen);
+        }
+        else
+        {
+            snprintf(out, outLen, "%s", item->valuestring ? item->valuestring : "(null)");
+        }
     }
     else if (cJSON_IsBool(item))
     {
