@@ -1000,7 +1000,7 @@ ANSC_STATUS TelcoVoiceMgrHal_GetPhyInterface(DML_PHYINTERFACE_LIST_T* pPhyInterf
 }
 #endif
 
-/* Timestamped trace of every set/delete sent to the vendor HAL. Values are never logged. */
+/* Timestamped trace of every set/delete sent to the vendor HAL. Password/secret values are masked. */
 #define CFG_SET_LOG(fmt, ...) \
     do { \
         char _cfTs[40] = {0}; \
@@ -1013,12 +1013,25 @@ ANSC_STATUS TelcoVoiceMgrHal_SetParam(char *pName, eParamType pType, char *pValu
 
     json_object *jrequest = NULL;
     int rc = ANSC_STATUS_FAILURE;
-    CFG_SET_LOG("HAL set begin '%s' type=%d\n", pName ? pName : "(null)", (int)pType);
+    char valueLog[512] = {0};
+    jsonSaveFormatValue(pName, pValue, valueLog, sizeof(valueLog));
+    CFG_SET_LOG("HAL set begin '%s' type=%d value='%s'\n", pName ? pName : "(null)", (int)pType, valueLog);
     jrequest = create_json_request_message(SET_REQUEST_MESSAGE, pName, pType, pValue);
+    if (jrequest == NULL)
+    {
+        CFG_SET_LOG("ERROR: HAL set '%s' value='%s' failed, could not create request\n", pName ? pName : "(null)", valueLog);
+    }
     CHECK(jrequest != NULL);
 
     rc = TelcoVoiceMgrHal_SendJsonRequest(jrequest);
-    CFG_SET_LOG("HAL set end '%s' rc=%d\n", pName ? pName : "(null)", rc);
+    if (rc != ANSC_STATUS_SUCCESS)
+    {
+        CFG_SET_LOG("ERROR: HAL set '%s' value='%s' FAILED rc=%d\n", pName ? pName : "(null)", valueLog, rc);
+    }
+    else
+    {
+        CFG_SET_LOG("HAL set end '%s' rc=%d\n", pName ? pName : "(null)", rc);
+    }
 
     return rc;
 }
@@ -1052,11 +1065,13 @@ ANSC_STATUS TelcoVoiceMgrHal_DelParam(const char *param_name)
         }
         else
         {
+            CFG_SET_LOG("ERROR: HAL delete '%s' failed, HAL result status is false\n", param_name);
             fprintf(stderr,"%s - %d Set request for [%s] is failed\n", __FUNCTION__, __LINE__, param_name);
         }
     }
     else
     {
+        CFG_SET_LOG("ERROR: HAL delete '%s' failed, no result status in HAL reply\n", param_name);
         fprintf(stderr,"%s - %d Failed to get result status from json response, something wrong happened!!! \n", __FUNCTION__, __LINE__);
     }
 

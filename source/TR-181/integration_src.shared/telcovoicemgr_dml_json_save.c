@@ -69,6 +69,8 @@ static long jsonSaveElapsedMs(const struct timespec *start)
     return (long)((now.tv_sec - start->tv_sec) * 1000L + (now.tv_nsec - start->tv_nsec) / 1000000L);
 }
 
+#define JSON_LOG_VALUE_SIZE 512
+
 #define JSON_SAVE_LOG(fmt, ...) \
     do { \
         char _jsTs[40] = {0}; \
@@ -76,6 +78,54 @@ static long jsonSaveElapsedMs(const struct timespec *start)
         CcspTraceInfo(("[JSON-SAVE] %s pid=%d tid=%lu " fmt, _jsTs, (int)getpid(), \
                        (unsigned long)pthread_self(), ##__VA_ARGS__)); \
     } while (0)
+
+void jsonSaveFormatValue(const char *name, const char *value, char *out, size_t outLen)
+{
+    if (out == NULL || outLen == 0)
+    {
+        return;
+    }
+    if (value == NULL)
+    {
+        snprintf(out, outLen, "(null)");
+    }
+    else if (name != NULL && (strstr(name, "Password") || strstr(name, "Secret")))
+    {
+        snprintf(out, outLen, "<masked len=%zu crc=0x%08x>", strlen(value),
+                 checksum((const uint8_t *)value, (uint32_t)strlen(value)));
+    }
+    else
+    {
+        snprintf(out, outLen, "%s", value);
+    }
+}
+
+#ifdef FEATURE_RDKB_VOICE_DM_TR104_V2
+/* Formats the current value of a JSON leaf for logging; "(absent)" if the leaf does not exist */
+static void jsonSaveFormatItem(const char *name, const cJSON *item, char *out, size_t outLen)
+{
+    if (item == NULL)
+    {
+        snprintf(out, outLen, "(absent)");
+    }
+    else if (cJSON_IsString(item))
+    {
+        jsonSaveFormatValue(name, item->valuestring, out, outLen);
+    }
+    else if (cJSON_IsBool(item))
+    {
+        snprintf(out, outLen, "%s", cJSON_IsTrue(item) ? "true" : "false");
+    }
+    else if (cJSON_IsNumber(item))
+    {
+        snprintf(out, outLen, "%.0f", item->valuedouble);
+    }
+    else
+    {
+        snprintf(out, outLen, "(non-leaf)");
+    }
+}
+#endif
 
 
 #define CRC32_INIT_VALUE 0xffffffffu /* Initial CRC32 checksum value */
@@ -579,6 +629,7 @@ int updateVoiceServicesCfg (char *fullName,cJSON **config, PVOICE_HAL_SAVE_TYPE_
 			if(NULL == currObj)
 			{
 				CcspTraceInfo(("No '%s' array in JSON file???\n",ptr));
+				JSON_SAVE_LOG("ERROR: '%s' not updated, array '%s' missing in JSON\n", fullName, ptr ? ptr : "(null)");
 				return (-1);
 			}
 			break;
@@ -602,6 +653,7 @@ int updateVoiceServicesCfg (char *fullName,cJSON **config, PVOICE_HAL_SAVE_TYPE_
 			if(NULL == currObj)
 			{
 				CcspTraceInfo(("No '%s' object in JSON file???\n",ptr));
+				JSON_SAVE_LOG("ERROR: '%s' not updated, object '%s' missing in JSON\n", fullName, ptr ? ptr : "(null)");
 				return (-1);
 			}
 			break;
@@ -612,6 +664,7 @@ int updateVoiceServicesCfg (char *fullName,cJSON **config, PVOICE_HAL_SAVE_TYPE_
 			if(NULL == (currObj=get_array_item_by_uid(currObj, (uint32_t)atoi(ptr))))
 			{
 				CcspTraceInfo(("No '%s' instance in JSON file???\n",ptr));
+				JSON_SAVE_LOG("ERROR: '%s' not updated, instance '%s' missing in JSON\n", fullName, ptr ? ptr : "(null)");
 				return (-1);
 			}
 			break;
@@ -619,7 +672,22 @@ int updateVoiceServicesCfg (char *fullName,cJSON **config, PVOICE_HAL_SAVE_TYPE_
 		case _LEAF_: //repalce or add leaf item value
 			/* get leaf object name*/
 			ptr = strtok_r(NULL, delim,&rest);
-			(void)replaceLeafValue(currObj, ptr, pParam);
+			{
+				char before[JSON_LOG_VALUE_SIZE], after[JSON_LOG_VALUE_SIZE];
+				uint32_t replaceRet;
+				jsonSaveFormatItem(ptr, cJSON_GetObjectItem(currObj, ptr), before, sizeof(before));
+				replaceRet = replaceLeafValue(currObj, ptr, pParam);
+				jsonSaveFormatItem(ptr, cJSON_GetObjectItem(currObj, ptr), after, sizeof(after));
+				if (0 != replaceRet)
+				{
+					JSON_SAVE_LOG("ERROR: '%s' could not be updated in JSON (type=%d), value stays '%s'\n",
+						fullName, (int)pParam->type, before);
+				}
+				else
+				{
+					JSON_SAVE_LOG("param '%s' JSON before='%s' after='%s'\n", fullName, before, after);
+				}
+			}
 			return 0;
 
 		case _LEAF_UID_:/* used to add object entry in json file*/
@@ -640,6 +708,7 @@ int updateVoiceServicesCfg (char *fullName,cJSON **config, PVOICE_HAL_SAVE_TYPE_
 			return 0;
 
 		default:
+			JSON_SAVE_LOG("ERROR: '%s' not updated, unknown object type in name\n", fullName);
 			return -1;
 		}
 	}
@@ -859,9 +928,15 @@ uint32_t storeObject(char *nName, uint32_t vs,  uint32_t vp, uint32_t li,  uint3
     }
 
     fseek(fp, 0, SEEK_END); /*Move file pointer to the end of file.*/
+#ifdef FEATURE_RDKB_VOICE_DM_TR104_V2
+    const char *logName = fullName ? fullName : "(null)";
+#else
+    const char *logName = nName ? nName : "(null)";
+#endif
     if((currentDMSize = ftell(fp)) <= 0)
     {
         CcspTraceError(("Invalid JSON file size\n"));
+        JSON_SAVE_LOG("ERROR: '%s' not saved, JSON file has invalid size %u\n", logName, currentDMSize);
         fclose(fp);
         return (-1);
     }
@@ -869,6 +944,7 @@ uint32_t storeObject(char *nName, uint32_t vs,  uint32_t vp, uint32_t li,  uint3
     if (NULL == pJsonConfig)
     {
         CcspTraceError(("Failed to get memory for JSON file\n"));
+        JSON_SAVE_LOG("ERROR: '%s' not saved, out of memory reading JSON\n", logName);
         fclose(fp);  // close the file
         return (-1);  // No memory, so give up
     }
@@ -876,6 +952,7 @@ uint32_t storeObject(char *nName, uint32_t vs,  uint32_t vp, uint32_t li,  uint3
     fseek(fp, 0, SEEK_SET);
     if (0 == (readBytes = fread(pJsonConfig, 1, currentDMSize, fp)))  // Any error here will be picked up later
     {
+        JSON_SAVE_LOG("ERROR: '%s' not saved, could not read JSON file (size %u)\n", logName, currentDMSize);
         free(pJsonConfig);
         fclose(fp);
         return (-1);
@@ -884,6 +961,7 @@ uint32_t storeObject(char *nName, uint32_t vs,  uint32_t vp, uint32_t li,  uint3
     if (NULL == (config = cJSON_Parse(pJsonConfig)))
     {
         /* No current nvram file,or it's corrupt - give up */
+        JSON_SAVE_LOG("ERROR: '%s' not saved, current JSON file failed to parse (size %u)\n", logName, currentDMSize);
         cJSON_Delete(config);
         free(pJsonConfig);
         return (-1);
@@ -1513,123 +1591,6 @@ int storeOneLine(char *pParse, char *pNickName, int entry, cJSON *jsonObj, PVOIC
     CcspTraceInfo(("Unreachable code reached !!\n"));
     return (-1);
 }
-#define VOICE_SNAPSHOT_DIR      "/tmp/"
-#define VOICE_SNAPSHOT_PATH     VOICE_SNAPSHOT_DIR "telcovoice_config_snapshot_save.json"
-#define VOICE_SNAPSHOT_TMP_PATH VOICE_SNAPSHOT_DIR "telcovoice_config_snapshot_save.tmp"
-
-static pthread_mutex_t snapshotMutex = PTHREAD_MUTEX_INITIALIZER;
-/* Bumped on every removal so saves started before a factory reset cannot republish afterwards */
-static unsigned int snapshotGeneration = 0;
-
-/* jsonSaveSnapshotRemove: deletes the debug snapshot (and any leftover temp file), e.g. on factory reset */
-void jsonSaveSnapshotRemove(void)
-{
-    pthread_mutex_lock(&snapshotMutex);
-    snapshotGeneration++;
-    (void)unlink(VOICE_SNAPSHOT_PATH);
-    (void)unlink(VOICE_SNAPSHOT_TMP_PATH);
-    pthread_mutex_unlock(&snapshotMutex);
-}
-
-/* Generation to capture before a save begins and pass to jsonSaveSnapshot() */
-unsigned int jsonSaveSnapshotGeneration(void)
-{
-    unsigned int gen;
-    pthread_mutex_lock(&snapshotMutex);
-    gen = snapshotGeneration;
-    pthread_mutex_unlock(&snapshotMutex);
-    return gen;
-}
-
-/* jsonSaveSnapshot: */
-/**
- * @description Debug aid. Keeps a copy of the last successfully saved voice config in /tmp
- *              (passwords stay encoded, as in the real file), so it can be compared with the
- *              current file after a reboot. Overwritten in place; failures are logged and
- *              never affect the caller.
- */
-void jsonSaveSnapshot(const cJSON *config, unsigned int startGen)
-{
-    const char *path = VOICE_SNAPSHOT_PATH;
-    const char *tmpPath = VOICE_SNAPSHOT_TMP_PATH;
-    cJSON *copy = NULL;
-    char *text = NULL;
-    char ts[40] = {0};
-    int fd = -1;
-    size_t len;
-    int stepErr = 0;
-    const char *failStep = "";
-
-    if (NULL == config || NULL == (copy = cJSON_Duplicate(config, 1)))
-    {
-        return;
-    }
-    jsonSaveTimestamp(ts, sizeof(ts));
-    cJSON_AddStringToObject(copy, "_snapshot_time", ts);
-    text = cJSON_Print(copy);
-    cJSON_Delete(copy);
-    if (NULL == text)
-    {
-        return;
-    }
-    len = strlen(text);
-    /* Saves can overlap (webconfig and TR-181 setters), so serialize the shared temp file */
-    pthread_mutex_lock(&snapshotMutex);
-    if (startGen != snapshotGeneration)
-    {
-        pthread_mutex_unlock(&snapshotMutex);
-        free(text);
-        return;
-    }
-    if (-1 != (fd = open(tmpPath, O_WRONLY | O_CREAT | O_TRUNC, 0600)))
-    {
-        int ok = ((ssize_t)len == write(fd, text, len)) && (0 == fsync(fd));
-        stepErr = ok ? 0 : errno;
-        close(fd);
-        if (!ok)
-        {
-            failStep = "write/fsync";
-        }
-        else if (0 != rename(tmpPath, path))
-        {
-            stepErr = errno;
-            failStep = "rename";
-        }
-        else
-        {
-            /* fsync of the file does not make the rename durable; sync the directory too */
-            int dirFd = open(VOICE_SNAPSHOT_DIR, O_RDONLY | O_DIRECTORY);
-            int syncRet = (dirFd < 0) ? -1 : fsync(dirFd);
-            int syncErr = errno;
-            if (dirFd >= 0)
-            {
-                close(dirFd);
-            }
-            if (syncRet != 0)
-            {
-                pthread_mutex_unlock(&snapshotMutex);
-                JSON_SAVE_LOG("snapshot directory sync FAILED, errno=%d\n", syncErr);
-                free(text);
-                return;
-            }
-            pthread_mutex_unlock(&snapshotMutex);
-            JSON_SAVE_LOG("snapshot written to %s (%zu bytes, crc=0x%08x)\n", path, len,
-                          checksum((const uint8_t *)text, (uint32_t)len));
-            free(text);
-            return;
-        }
-        unlink(tmpPath);
-        pthread_mutex_unlock(&snapshotMutex);
-        JSON_SAVE_LOG("snapshot FAILED at %s, errno=%d\n", failStep, stepErr);
-        free(text);
-        return;
-    }
-    stepErr = errno;
-    pthread_mutex_unlock(&snapshotMutex);
-    JSON_SAVE_LOG("snapshot FAILED at open(%s), errno=%d\n", tmpPath, stepErr);
-    free(text);
-}
-
 /* saveCurrentFile :  */
 /**
 * @description Save the updated JSON configuration in obj as a JSON text file in the 'current.json' file.
@@ -1660,9 +1621,6 @@ int saveCurrentFile(cJSON *obj)
 #ifdef VOICE_HAL_SLOW_FLASH
     int fdNew;
     struct timespec tStart;
-#ifdef VOICE_HAL_JSON_DEBUG
-    unsigned int snapGen = jsonSaveSnapshotGeneration();
-#endif
 #else
     FILE *fpNew;
 #endif
@@ -1720,9 +1678,6 @@ int saveCurrentFile(cJSON *obj)
         close(fdNew);
         sync();
         JSON_SAVE_LOG("saveCurrentFile: done, file synced (+%ld ms)\n", jsonSaveElapsedMs(&tStart));
-#ifdef VOICE_HAL_JSON_DEBUG
-        jsonSaveSnapshot(obj, snapGen);
-#endif
         return 0;
         
     }

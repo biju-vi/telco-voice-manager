@@ -291,10 +291,8 @@ int storeVoiceProfile();
 int saveCurrentFile(cJSON *obj);
 /* Local wall-clock time "YYYY-MM-DD HH:MM:SS.mmm", used by the [JSON-SAVE] / [CFG-SET] logs */
 void jsonSaveTimestamp(char *buf, size_t len);
-/* Debug copy of the last saved config */
-void jsonSaveSnapshot(const cJSON *config, unsigned int startGen);
-unsigned int jsonSaveSnapshotGeneration(void);
-void jsonSaveSnapshotRemove(void);
+/* Formats a parameter value for logging. Values of password/secret parameters are masked (length + CRC32 only) */
+void jsonSaveFormatValue(const char *name, const char *value, char *out, size_t outLen);
 int jsonPwdDecode(const char *pInBuf, uint32_t inLen, char *pOutBuf, uint32_t outLen);
 int jsonPwdEncode(const char *pInBuf, uint32_t inLen, char *pOutBuf, uint32_t outLen);
 

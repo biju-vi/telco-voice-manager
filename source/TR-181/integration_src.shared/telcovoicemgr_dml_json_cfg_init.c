@@ -126,6 +126,12 @@ int32_t TelcoVoiceJsonCfgSetDmDefaults(void)
     // json file parsing failed for some reason revert to factory defaults state and retry
     if (-1 == ret)
     {
+        {
+            char ts[40] = {0};
+            jsonSaveTimestamp(ts, sizeof(ts));
+            CcspTraceInfo(("[JSON-SAVE] %s boot: current config %s missing or rejected (checksum/parse failed), restoring factory defaults\n",
+                ts, VOICE_CONFIG_CURRENT_PATH VOICE_CONFIG_CURRENT_NAME));
+        }
         /* Copy telcovoip_config_default.json to telcovoice_config_current.json */
         char filename[MAX_FILENAME_LENGTH] = {0};
         char region[MAX_REGION_LENGTH] = {0};
@@ -224,6 +230,7 @@ int32_t verifyChecksumFile(const uint8_t *pcbuf, uint32_t confSize)
     fclose(fpChksum);
     if (newCrc == prevCrc)
     {
+        CcspTraceInfo(("[JSON-SAVE] boot: voice config file checksum OK (crc %u, size %u)\n", newCrc, confSize));
         return 0;
     }
     else
@@ -2209,7 +2216,6 @@ ANSC_STATUS voice_process_factory_default()
 {
     ANSC_STATUS returnStatus = ANSC_STATUS_SUCCESS;
     (void)remove(VOICE_CONFIG_CURRENT_PATH VOICE_CONFIG_CURRENT_NAME);
-    jsonSaveSnapshotRemove();
     CcspTraceInfo(("%s %d - sending default configuration to Hal. \n", __FUNCTION__, __LINE__ ));
     returnStatus = TelcoVoiceJsonCfgSetDmDefaults();
     if(returnStatus != ANSC_STATUS_SUCCESS)
