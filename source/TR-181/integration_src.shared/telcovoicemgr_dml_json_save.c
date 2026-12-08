@@ -1530,6 +1530,8 @@ void jsonSaveSnapshotRemove(void)
  *              current file after a reboot. Overwritten in place; failures are logged and
  *              never affect the caller.
  */
+static pthread_mutex_t snapshotMutex = PTHREAD_MUTEX_INITIALIZER;
+
 void jsonSaveSnapshot(const cJSON *config)
 {
     const char *path = VOICE_SNAPSHOT_PATH;
@@ -1553,12 +1555,30 @@ void jsonSaveSnapshot(const cJSON *config)
         return;
     }
     len = strlen(text);
+    /* Saves can overlap (webconfig and TR-181 setters), so serialize the shared temp file */
+    pthread_mutex_lock(&snapshotMutex);
     if (-1 != (fd = open(tmpPath, O_WRONLY | O_CREAT | O_TRUNC, 0600)))
     {
         int ok = ((ssize_t)len == write(fd, text, len)) && (0 == fsync(fd));
         close(fd);
         if (ok && (0 == rename(tmpPath, path)))
         {
+            /* fsync of the file does not make the rename durable; sync the directory too */
+            int dirFd = open(VOICE_CONFIG_CURRENT_PATH, O_RDONLY | O_DIRECTORY);
+            int syncRet = (dirFd < 0) ? -1 : fsync(dirFd);
+            int syncErr = errno;
+            if (dirFd >= 0)
+            {
+                close(dirFd);
+            }
+            if (syncRet != 0)
+            {
+                pthread_mutex_unlock(&snapshotMutex);
+                JSON_SAVE_LOG("snapshot directory sync FAILED, errno=%d\n", syncErr);
+                free(text);
+                return;
+            }
+            pthread_mutex_unlock(&snapshotMutex);
             JSON_SAVE_LOG("snapshot written to %s (%zu bytes, crc=0x%08x)\n", path, len,
                           checksum((const uint8_t *)text, (uint32_t)len));
             free(text);
@@ -1566,6 +1586,7 @@ void jsonSaveSnapshot(const cJSON *config)
         }
         unlink(tmpPath);
     }
+    pthread_mutex_unlock(&snapshotMutex);
     JSON_SAVE_LOG("snapshot FAILED, errno=%d\n", errno);
     free(text);
 }
