@@ -38,6 +38,44 @@ code or tables extracted from it, as desired without restriction.
 
 #include <sys/stat.h>
 #include <fcntl.h>
+#include <time.h>
+#include <unistd.h>
+#include <pthread.h>
+
+/* Local wall-clock time "YYYY-MM-DD HH:MM:SS.mmm" for the [JSON-SAVE] / [CFG-SET] logs */
+void jsonSaveTimestamp(char *buf, size_t len)
+{
+    struct timespec ts;
+    struct tm tmv;
+    size_t n;
+
+    if (buf == NULL || len == 0)
+    {
+        return;
+    }
+    clock_gettime(CLOCK_REALTIME, &ts);
+    localtime_r(&ts.tv_sec, &tmv);
+    n = strftime(buf, len, "%Y-%m-%d %H:%M:%S", &tmv);
+    if (n > 0 && n + 5 <= len)
+    {
+        snprintf(buf + n, len - n, ".%03ld", ts.tv_nsec / 1000000L);
+    }
+}
+
+static long jsonSaveElapsedMs(const struct timespec *start)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (long)((now.tv_sec - start->tv_sec) * 1000L + (now.tv_nsec - start->tv_nsec) / 1000000L);
+}
+
+#define JSON_SAVE_LOG(fmt, ...) \
+    do { \
+        char _jsTs[40] = {0}; \
+        jsonSaveTimestamp(_jsTs, sizeof(_jsTs)); \
+        CcspTraceInfo(("[JSON-SAVE] %s pid=%d tid=%lu " fmt, _jsTs, (int)getpid(), \
+                       (unsigned long)pthread_self(), ##__VA_ARGS__)); \
+    } while (0)
 
 
 #define CRC32_INIT_VALUE 0xffffffffu /* Initial CRC32 checksum value */
@@ -253,7 +291,14 @@ int storeObjectBool(uint32_t uiService, uint32_t uiProfile, uint32_t uiLine,uint
 int storeObjectString(char *fullName, const char *value)
 {
 	VOICE_HAL_SAVE_TYPE_AND_PARAMS pParam;
-	if (inInitFunc) return 0;    // A little white lie.
+	if (inInitFunc)
+	{
+		if (fullName != NULL && strstr(fullName, "AuthPassword"))
+		{
+			JSON_SAVE_LOG("storeObjectString: '%s' NOT saved, JSON file is being read at init\n", fullName);
+		}
+		return 0;    // A little white lie.
+	}
         if(value == NULL|| fullName == NULL)
         {
           return 0;
@@ -504,7 +549,7 @@ cJSON* get_array_item_by_uid(const cJSON *array, uint32_t uid)
 
 int updateVoiceServicesCfg (char *fullName,cJSON **config, PVOICE_HAL_SAVE_TYPE_AND_PARAMS pParam)
 {
-	CcspTraceInfo(("Save '%s' in JSON file??? \n",fullName));
+	JSON_SAVE_LOG("updateVoiceServicesCfg: updating '%s' in JSON config\n", fullName ? fullName : "(null)");
 	char str[JSON_MAX_STR_ARR_SIZE] =  {0};
 	strncpy(str, fullName, (sizeof(str)-1));
 	cJSON *tmpItem=NULL;
@@ -737,13 +782,16 @@ uint32_t deleteObject(char *fullName)
     /* Don't need the in-memory copy of the fle - it's all in the JSON structure 'config' */
     free(pJsonConfig);
 
+    JSON_SAVE_LOG("deleteObject: begin '%s'\n", fullName ? fullName : "(null)");
     if(deleteVoiceServicesCfg(fullName,&config)==0)
     {
-        saveCurrentFile(config);
+        int saveRet = saveCurrentFile(config);
+        JSON_SAVE_LOG("deleteObject: end '%s' saveCurrentFile=%d\n", fullName ? fullName : "(null)", saveRet);
         cJSON_Delete(config);
         return 0;
     }
 
+    JSON_SAVE_LOG("deleteObject: '%s' not deleted from JSON\n", fullName ? fullName : "(null)");
     cJSON_Delete(config);
     return (-1);
 }
@@ -849,10 +897,12 @@ uint32_t storeObject(char *nName, uint32_t vs,  uint32_t vp, uint32_t li,  uint3
 
     if(updateVoiceServicesCfg(fullName,&config,pParam)==0)
     {
-        saveCurrentFile(config);
+        int saveRet = saveCurrentFile(config);
+        JSON_SAVE_LOG("storeObject: end '%s' saveCurrentFile=%d\n", fullName ? fullName : "(null)", saveRet);
         cJSON_Delete(config);
         return 0;
     }
+    JSON_SAVE_LOG("storeObject: '%s' not updated in JSON\n", fullName ? fullName : "(null)");
 
 #else //FEATURE_RDKB_VOICE_DM_TR104_V2
 
@@ -1463,6 +1513,53 @@ int storeOneLine(char *pParse, char *pNickName, int entry, cJSON *jsonObj, PVOIC
     CcspTraceInfo(("Unreachable code reached !!\n"));
     return (-1);
 }
+/* jsonSaveSnapshot: */
+/**
+ * @description Debug aid. Keeps a copy of the last successfully saved voice config in /opt/secure
+ *              (passwords stay encoded, as in the real file), so it can be compared with the
+ *              current file after a reboot. Overwritten in place; failures are logged and
+ *              never affect the caller.
+ */
+void jsonSaveSnapshot(const cJSON *config)
+{
+    const char *path = VOICE_CONFIG_CURRENT_PATH "telcovoice_config_snapshot_save.json";
+    const char *tmpPath = VOICE_CONFIG_CURRENT_PATH "telcovoice_config_snapshot_save.tmp";
+    cJSON *copy = NULL;
+    char *text = NULL;
+    char ts[40] = {0};
+    int fd = -1;
+    size_t len;
+
+    if (NULL == config || NULL == (copy = cJSON_Duplicate(config, 1)))
+    {
+        return;
+    }
+    jsonSaveTimestamp(ts, sizeof(ts));
+    cJSON_AddStringToObject(copy, "_snapshot_time", ts);
+    text = cJSON_Print(copy);
+    cJSON_Delete(copy);
+    if (NULL == text)
+    {
+        return;
+    }
+    len = strlen(text);
+    if (-1 != (fd = open(tmpPath, O_WRONLY | O_CREAT | O_TRUNC, 0600)))
+    {
+        int ok = ((ssize_t)len == write(fd, text, len)) && (0 == fsync(fd));
+        close(fd);
+        if (ok && (0 == rename(tmpPath, path)))
+        {
+            JSON_SAVE_LOG("snapshot written to %s (%zu bytes, crc=0x%08x)\n", path, len,
+                          checksum((const uint8_t *)text, (uint32_t)len));
+            free(text);
+            return;
+        }
+        unlink(tmpPath);
+    }
+    JSON_SAVE_LOG("snapshot FAILED, errno=%d\n", errno);
+    free(text);
+}
+
 /* saveCurrentFile :  */
 /**
 * @description Save the updated JSON configuration in obj as a JSON text file in the 'current.json' file.
@@ -1492,6 +1589,7 @@ int saveCurrentFile(cJSON *obj)
     unsigned int confSize = 0;
 #ifdef VOICE_HAL_SLOW_FLASH
     int fdNew;
+    struct timespec tStart;
 #else
     FILE *fpNew;
 #endif
@@ -1503,23 +1601,33 @@ int saveCurrentFile(cJSON *obj)
     }
     confSize = strlen(pJSON);
 #ifdef VOICE_HAL_SLOW_FLASH
+    clock_gettime(CLOCK_MONOTONIC, &tStart);
+    JSON_SAVE_LOG("saveCurrentFile: start, size=%u bytes\n", confSize);
     /* The new method, hopefully causimng the JFFS2 flash to be updated reliably */
     /* Since fsync() uses fd's not fp's, the code is a bit different */
     if ( -1 == (fdNew = open(VOICE_CONFIG_CURRENT_PATH VOICE_CONFIG_CURRENT_NAME, 
         O_WRONLY | O_SYNC | O_TRUNC)))
     {
+        JSON_SAVE_LOG("saveCurrentFile: ERROR open %s failed, errno=%d\n",
+            VOICE_CONFIG_CURRENT_PATH VOICE_CONFIG_CURRENT_NAME, errno);
         CcspTraceInfo(("Could not open current file %s for writing!\n", 
             VOICE_CONFIG_CURRENT_PATH VOICE_CONFIG_CURRENT_NAME));
         free(pJSON);
         return (-1);
     }   
+    /* From here the current file is truncated until the write completes */
+    JSON_SAVE_LOG("saveCurrentFile: current file opened and truncated (+%ld ms)\n", jsonSaveElapsedMs(&tStart));
     /* Write out the memory image to current */
     ret = write(fdNew, pJSON, confSize);
+    JSON_SAVE_LOG("saveCurrentFile: write returned %d of %u bytes, errno=%d (+%ld ms)\n",
+        ret, confSize, (ret == (int)confSize) ? 0 : errno, jsonSaveElapsedMs(&tStart));
     if (ret == confSize)
     {
         uint32_t crc = checksum((const uint8_t *)pJSON, confSize);
         if (0 != (ret = writeChecksumFile(crc)))
         {
+            JSON_SAVE_LOG("saveCurrentFile: ERROR writing checksum file, errno=%d, removing current and checksum files (+%ld ms)\n",
+                errno, jsonSaveElapsedMs(&tStart));
             CcspTraceInfo(("Error writing checksum file %s !\n", 
                           VOICE_CONFIG_CURRENT_PATH VOICE_CONFIG_CHECKSUM_NAME));
             //next time we save try to recreate these files however if this api isnt called we accept losing the running config
@@ -1531,14 +1639,22 @@ int saveCurrentFile(cJSON *obj)
             return -1;
         }
         free(pJSON);        //Finished with this
-        fsync(fdNew);       //Should not return until data close to flash
+        JSON_SAVE_LOG("saveCurrentFile: checksum 0x%08x written (+%ld ms)\n", crc, jsonSaveElapsedMs(&tStart));
+        if (0 != fsync(fdNew))
+        {
+            JSON_SAVE_LOG("saveCurrentFile: ERROR fsync failed, errno=%d\n", errno);
+        }
         close(fdNew);
         sync();
+        JSON_SAVE_LOG("saveCurrentFile: done, file synced (+%ld ms)\n", jsonSaveElapsedMs(&tStart));
+        jsonSaveSnapshot(obj);
         return 0;
         
     }
     else
     {
+        JSON_SAVE_LOG("saveCurrentFile: ERROR short/failed write, removing current and checksum files (+%ld ms)\n",
+            jsonSaveElapsedMs(&tStart));
         CcspTraceInfo(("Could not update current file %s!\n", 
                       VOICE_CONFIG_CURRENT_PATH VOICE_CONFIG_CURRENT_NAME));
         free(pJSON);        //Finished with this

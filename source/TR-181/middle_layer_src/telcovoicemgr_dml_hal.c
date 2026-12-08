@@ -1000,15 +1000,25 @@ ANSC_STATUS TelcoVoiceMgrHal_GetPhyInterface(DML_PHYINTERFACE_LIST_T* pPhyInterf
 }
 #endif
 
+/* Timestamped trace of every set/delete sent to the vendor HAL. Values are never logged. */
+#define CFG_SET_LOG(fmt, ...) \
+    do { \
+        char _cfTs[40] = {0}; \
+        jsonSaveTimestamp(_cfTs, sizeof(_cfTs)); \
+        CcspTraceInfo(("[CFG-SET] %s " fmt, _cfTs, ##__VA_ARGS__)); \
+    } while (0)
+
 ANSC_STATUS TelcoVoiceMgrHal_SetParam(char *pName, eParamType pType, char *pValue)
 {
 
     json_object *jrequest = NULL;
     int rc = ANSC_STATUS_FAILURE;
+    CFG_SET_LOG("HAL set begin '%s' type=%d\n", pName ? pName : "(null)", (int)pType);
     jrequest = create_json_request_message(SET_REQUEST_MESSAGE, pName, pType, pValue);
     CHECK(jrequest != NULL);
 
     rc = TelcoVoiceMgrHal_SendJsonRequest(jrequest);
+    CFG_SET_LOG("HAL set end '%s' rc=%d\n", pName ? pName : "(null)", rc);
 
     return rc;
 }
@@ -1016,6 +1026,7 @@ ANSC_STATUS TelcoVoiceMgrHal_SetParam(char *pName, eParamType pType, char *pValu
 ANSC_STATUS TelcoVoiceMgrHal_DelParam(const char *param_name)
 {
     CHECK(param_name != NULL);
+    CFG_SET_LOG("HAL delete '%s'\n", param_name);
 
     ANSC_STATUS rc = ANSC_STATUS_SUCCESS;
 
