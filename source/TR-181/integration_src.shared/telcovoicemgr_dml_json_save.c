@@ -1513,6 +1513,16 @@ int storeOneLine(char *pParse, char *pNickName, int entry, cJSON *jsonObj, PVOIC
     CcspTraceInfo(("Unreachable code reached !!\n"));
     return (-1);
 }
+#define VOICE_SNAPSHOT_PATH     VOICE_CONFIG_CURRENT_PATH "telcovoice_config_snapshot_save.json"
+#define VOICE_SNAPSHOT_TMP_PATH VOICE_CONFIG_CURRENT_PATH "telcovoice_config_snapshot_save.tmp"
+
+/* jsonSaveSnapshotRemove: deletes the debug snapshot (and any leftover temp file), e.g. on factory reset */
+void jsonSaveSnapshotRemove(void)
+{
+    (void)unlink(VOICE_SNAPSHOT_PATH);
+    (void)unlink(VOICE_SNAPSHOT_TMP_PATH);
+}
+
 /* jsonSaveSnapshot: */
 /**
  * @description Debug aid. Keeps a copy of the last successfully saved voice config in /opt/secure
@@ -1522,8 +1532,8 @@ int storeOneLine(char *pParse, char *pNickName, int entry, cJSON *jsonObj, PVOIC
  */
 void jsonSaveSnapshot(const cJSON *config)
 {
-    const char *path = VOICE_CONFIG_CURRENT_PATH "telcovoice_config_snapshot_save.json";
-    const char *tmpPath = VOICE_CONFIG_CURRENT_PATH "telcovoice_config_snapshot_save.tmp";
+    const char *path = VOICE_SNAPSHOT_PATH;
+    const char *tmpPath = VOICE_SNAPSHOT_TMP_PATH;
     cJSON *copy = NULL;
     char *text = NULL;
     char ts[40] = {0};

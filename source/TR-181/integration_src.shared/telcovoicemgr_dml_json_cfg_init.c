@@ -2209,6 +2209,7 @@ ANSC_STATUS voice_process_factory_default()
 {
     ANSC_STATUS returnStatus = ANSC_STATUS_SUCCESS;
     (void)remove(VOICE_CONFIG_CURRENT_PATH VOICE_CONFIG_CURRENT_NAME);
+    jsonSaveSnapshotRemove();
     CcspTraceInfo(("%s %d - sending default configuration to Hal. \n", __FUNCTION__, __LINE__ ));
     returnStatus = TelcoVoiceJsonCfgSetDmDefaults();
     if(returnStatus != ANSC_STATUS_SUCCESS)
