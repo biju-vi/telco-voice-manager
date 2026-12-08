@@ -1694,7 +1694,9 @@ int saveCurrentFile(cJSON *obj)
         close(fdNew);
         sync();
         JSON_SAVE_LOG("saveCurrentFile: done, file synced (+%ld ms)\n", jsonSaveElapsedMs(&tStart));
+#ifdef VOICE_HAL_JSON_DEBUG
         jsonSaveSnapshot(obj);
+#endif
         return 0;
         
     }
