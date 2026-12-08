@@ -1513,7 +1513,7 @@ int storeOneLine(char *pParse, char *pNickName, int entry, cJSON *jsonObj, PVOIC
     CcspTraceInfo(("Unreachable code reached !!\n"));
     return (-1);
 }
-#define VOICE_SNAPSHOT_DIR      "/data/"
+#define VOICE_SNAPSHOT_DIR      "/tmp/"
 #define VOICE_SNAPSHOT_PATH     VOICE_SNAPSHOT_DIR "telcovoice_config_snapshot_save.json"
 #define VOICE_SNAPSHOT_TMP_PATH VOICE_SNAPSHOT_DIR "telcovoice_config_snapshot_save.tmp"
 
@@ -1543,7 +1543,7 @@ unsigned int jsonSaveSnapshotGeneration(void)
 
 /* jsonSaveSnapshot: */
 /**
- * @description Debug aid. Keeps a copy of the last successfully saved voice config in /data
+ * @description Debug aid. Keeps a copy of the last successfully saved voice config in /tmp
  *              (passwords stay encoded, as in the real file), so it can be compared with the
  *              current file after a reboot. Overwritten in place; failures are logged and
  *              never affect the caller.
