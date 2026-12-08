@@ -1516,11 +1516,18 @@ int storeOneLine(char *pParse, char *pNickName, int entry, cJSON *jsonObj, PVOIC
 #define VOICE_SNAPSHOT_PATH     VOICE_CONFIG_CURRENT_PATH "telcovoice_config_snapshot_save.json"
 #define VOICE_SNAPSHOT_TMP_PATH VOICE_CONFIG_CURRENT_PATH "telcovoice_config_snapshot_save.tmp"
 
+static pthread_mutex_t snapshotMutex = PTHREAD_MUTEX_INITIALIZER;
+/* Bumped on every removal so saves started before a factory reset cannot republish afterwards */
+static unsigned int snapshotGeneration = 0;
+
 /* jsonSaveSnapshotRemove: deletes the debug snapshot (and any leftover temp file), e.g. on factory reset */
 void jsonSaveSnapshotRemove(void)
 {
+    pthread_mutex_lock(&snapshotMutex);
+    snapshotGeneration++;
     (void)unlink(VOICE_SNAPSHOT_PATH);
     (void)unlink(VOICE_SNAPSHOT_TMP_PATH);
+    pthread_mutex_unlock(&snapshotMutex);
 }
 
 /* jsonSaveSnapshot: */
@@ -1530,8 +1537,6 @@ void jsonSaveSnapshotRemove(void)
  *              current file after a reboot. Overwritten in place; failures are logged and
  *              never affect the caller.
  */
-static pthread_mutex_t snapshotMutex = PTHREAD_MUTEX_INITIALIZER;
-
 void jsonSaveSnapshot(const cJSON *config)
 {
     const char *path = VOICE_SNAPSHOT_PATH;
@@ -1541,6 +1546,11 @@ void jsonSaveSnapshot(const cJSON *config)
     char ts[40] = {0};
     int fd = -1;
     size_t len;
+    unsigned int startGen;
+
+    pthread_mutex_lock(&snapshotMutex);
+    startGen = snapshotGeneration;
+    pthread_mutex_unlock(&snapshotMutex);
 
     if (NULL == config || NULL == (copy = cJSON_Duplicate(config, 1)))
     {
@@ -1557,6 +1567,12 @@ void jsonSaveSnapshot(const cJSON *config)
     len = strlen(text);
     /* Saves can overlap (webconfig and TR-181 setters), so serialize the shared temp file */
     pthread_mutex_lock(&snapshotMutex);
+    if (startGen != snapshotGeneration)
+    {
+        pthread_mutex_unlock(&snapshotMutex);
+        free(text);
+        return;
+    }
     if (-1 != (fd = open(tmpPath, O_WRONLY | O_CREAT | O_TRUNC, 0600)))
     {
         int ok = ((ssize_t)len == write(fd, text, len)) && (0 == fsync(fd));
